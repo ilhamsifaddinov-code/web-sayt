@@ -43,7 +43,7 @@ try:
 except OSError:
     pass
 
-ALLOWED_EXTENSIONS = {'png', 'jpg', 'jpeg', 'webp', 'gif', 'svg'}
+ALLOWED_EXTENSIONS = {'png', 'jpg', 'jpeg', 'webp', 'gif'}
 
 def allowed_file(filename):
     return '.' in filename and filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
@@ -51,29 +51,26 @@ def allowed_file(filename):
 def process_specialist_image(file_obj, url_str, fallback='https://images.unsplash.com/photo-1559839734-2b71ea197ec2?w=600'):
     if file_obj and file_obj.filename and allowed_file(file_obj.filename):
         filename = secure_filename(file_obj.filename)
-        ext = filename.rsplit('.', 1)[1].lower()
-        mime_map = {
-            'jpg': 'image/jpeg',
-            'jpeg': 'image/jpeg',
-            'png': 'image/png',
-            'webp': 'image/webp',
-            'gif': 'image/gif',
-            'svg': 'image/svg+xml'
-        }
-        mime = mime_map.get(ext, 'image/jpeg')
         file_bytes = file_obj.read()
         
+        # Compress and resize using Pillow to avoid massive Base64 strings in database & Vercel 4.5MB payload limit
         try:
-            unique_name = f"{int(time.time())}_{filename}"
-            upload_path = os.path.join(app.config['UPLOAD_FOLDER'], unique_name)
-            os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
-            with open(upload_path, 'wb') as f:
-                f.write(file_bytes)
-        except Exception as e:
-            app.logger.warning('Failed to save to local uploads: %s', e)
-
-        b64_str = base64.b64encode(file_bytes).decode('utf-8')
-        return f"data:{mime};base64,{b64_str}"
+            from PIL import Image
+            import io
+            img = Image.open(io.BytesIO(file_bytes))
+            img = img.convert('RGB')
+            img.thumbnail((450, 450), Image.Resampling.LANCZOS)
+            out_buf = io.BytesIO()
+            img.save(out_buf, format='JPEG', quality=82, optimize=True)
+            comp_bytes = out_buf.getvalue()
+            b64_str = base64.b64encode(comp_bytes).decode('utf-8')
+            return f"data:image/jpeg;base64,{b64_str}"
+        except Exception as img_err:
+            app.logger.warning('Pillow compression failed, falling back to raw: %s', img_err)
+            ext = filename.rsplit('.', 1)[1].lower() if '.' in filename else 'jpeg'
+            mime = 'image/jpeg' if ext in ('jpg', 'jpeg') else f'image/{ext}'
+            b64_str = base64.b64encode(file_bytes).decode('utf-8')
+            return f"data:{mime};base64,{b64_str}"
 
     if url_str and url_str.strip():
         return url_str.strip()
@@ -238,7 +235,11 @@ def auto_update_expired_appointments():
         today_date_str = local_now.strftime('%Y-%m-%d')
         current_hm = local_now.strftime('%H:%M')
 
-        active_apps = Appointment.query.filter_by(status='Aktiv').all()
+        # Only check active appointments for today or past dates
+        active_apps = Appointment.query.filter(
+            Appointment.status == 'Aktiv',
+            Appointment.date_str <= today_date_str
+        ).all()
         updated = False
         for a in active_apps:
             if a.date_str < today_date_str:
@@ -362,14 +363,18 @@ def dashboard():
     auto_update_expired_appointments()
     if current_user.role == 'admin': return redirect(url_for('admin_panel'))
     if current_user.role == 'specialist':
-        my_appointments = Appointment.query.filter_by(specialist_id=current_user.specialist_id).order_by(Appointment.date_str.desc()).all()
+        my_appointments = Appointment.query.options(
+            db.joinedload(Appointment.user)
+        ).filter_by(specialist_id=current_user.specialist_id).order_by(Appointment.date_str.desc()).all()
         unique_clients = list({app.user_id: app for app in my_appointments if app.status in ('Aktiv', 'Nátiyjeli juwmaqlandı')}.values())
         return render_template('dashboard_specialist.html', appointments=my_appointments, clients=unique_clients)
     
     specialists = Specialist.query.filter_by(is_active=True).all()
-    user_appointments = Appointment.query.filter_by(user_id=current_user.id).order_by(Appointment.id.desc()).all()
+    user_appointments = Appointment.query.options(
+        db.joinedload(Appointment.specialist)
+    ).filter_by(user_id=current_user.id).order_by(Appointment.id.desc()).all()
     progress_notes = Progress.query.filter_by(user_id=current_user.id).order_by(Progress.id.desc()).all()
-    today_str = datetime.utcnow().strftime('%Y-%m-%d')
+    today_str = (datetime.utcnow() + timedelta(hours=5)).strftime('%Y-%m-%d')
     selected_sp_id = request.args.get('specialist_id', type=int)
     return render_template(
         'dashboard.html',
@@ -405,7 +410,7 @@ def book_appointment():
     try:
         sp_id = int(specialist_id)
         age = int(child_age) if child_age else 4
-    except ValueError:
+    except (ValueError, TypeError):
         flash("Nadurıs maǵlıwmat kiritildi!", "danger")
         return redirect(url_for('dashboard'))
 
@@ -414,18 +419,22 @@ def book_appointment():
         flash("Tańlanǵan qániyge aktiv emes!", "danger")
         return redirect(url_for('dashboard'))
 
+    local_today = (datetime.utcnow() + timedelta(hours=5)).strftime('%Y-%m-%d')
     target_dates = []
     if booking_type == 'single':
         date_str = request.form.get('date_str', '').strip()
         if not date_str:
             flash("Qabıl sánesin tańlań!", "warning")
             return redirect(url_for('dashboard'))
+        if date_str < local_today:
+            flash("Ótken kúnge qabılǵa jazılıw múmkin emes!", "danger")
+            return redirect(url_for('dashboard'))
         target_dates = [date_str]
     elif booking_type in ('weekly', 'monthly'):
         start_date_str = request.form.get('start_date', '').strip() or request.form.get('date_str', '').strip()
         selected_days = request.form.getlist('days_of_week')
-        if not start_date_str:
-            start_date_str = (datetime.utcnow() + timedelta(hours=5)).strftime('%Y-%m-%d')
+        if not start_date_str or start_date_str < local_today:
+            start_date_str = local_today
         if not selected_days:
             flash("Iltimas, hápte kúnlerinen keminde birin tańlań!", "warning")
             return redirect(url_for('dashboard'))
@@ -543,10 +552,25 @@ def update_appointment_status(app_id):
 def add_progress():
     if current_user.role != 'specialist': return redirect(url_for('index'))
     user_id = request.form.get('user_id')
-    child_name = request.form.get('child_name')
-    note = request.form.get('note')
-    homework = request.form.get('homework')
-    prg = Progress(user_id=int(user_id), specialist_id=current_user.specialist_id, child_name=child_name, note=note, homework=homework)
+    note = request.form.get('note', '').strip()
+    homework = request.form.get('homework', '').strip()
+    if not user_id or not note:
+        flash("Klientti hám nátiyjeni toltırıń!", "warning")
+        return redirect(url_for('dashboard'))
+    try:
+        u_id = int(user_id)
+    except (ValueError, TypeError):
+        flash("Nadurıs klient!", "danger")
+        return redirect(url_for('dashboard'))
+
+    # Verify client has an appointment with current specialist
+    valid_app = Appointment.query.filter_by(specialist_id=current_user.specialist_id, user_id=u_id).first()
+    if not valid_app:
+        flash("Bul klient sizge jazılmaǵan!", "danger")
+        return redirect(url_for('dashboard'))
+
+    child_name = request.form.get('child_name', '').strip() or valid_app.child_name
+    prg = Progress(user_id=u_id, specialist_id=current_user.specialist_id, child_name=child_name, note=note, homework=homework)
     db.session.add(prg)
     db.session.commit()
     flash("Nátiyje saqlandı!", "success")
@@ -556,6 +580,9 @@ def add_progress():
 @login_required
 def cancel_my_appointment(app_id):
     app_item = Appointment.query.filter_by(id=app_id, user_id=current_user.id).first_or_404()
+    if app_item.status != 'Aktiv':
+        flash("Tek aktiv qabıllardı biykar etiw múmkin!", "warning")
+        return redirect(url_for('dashboard'))
     app_item.status = 'Biykar etildi'
     db.session.commit()
     flash("Qabıl biykar etildi.", "info")
@@ -643,11 +670,15 @@ def chat():
 
     contact_users = list({u.id: u for u in contact_users if u is not None}.values())
 
-    # Attach unread count and latest message for Telegram-style indicators
+    # Optimized single batch query for unread indicators
+    unread_map = dict(
+        db.session.query(ChatMessage.sender_id, db.func.count(ChatMessage.id))
+        .filter(ChatMessage.receiver_id == current_user.id, ChatMessage.is_read == False)
+        .group_by(ChatMessage.sender_id).all()
+    )
+
     for u in contact_users:
-        u.unread_from_user = ChatMessage.query.filter_by(
-            sender_id=u.id, receiver_id=current_user.id, is_read=False
-        ).count()
+        u.unread_from_user = unread_map.get(u.id, 0)
         last_m = ChatMessage.query.filter(
             ((ChatMessage.sender_id == current_user.id) & (ChatMessage.receiver_id == u.id)) |
             ((ChatMessage.sender_id == u.id) & (ChatMessage.receiver_id == current_user.id))
@@ -657,28 +688,50 @@ def chat():
     if request.method == 'POST':
         msg_text = request.form.get('message', '').strip()
         receiver_id = request.form.get('receiver_id')
+        try:
+            r_id = int(receiver_id) if receiver_id else None
+        except (ValueError, TypeError):
+            r_id = None
         allowed_ids = [u.id for u in contact_users]
-        if msg_text and receiver_id and int(receiver_id) in allowed_ids:
-            msg = ChatMessage(sender_id=current_user.id, receiver_id=int(receiver_id), message=msg_text, is_read=False)
+        if msg_text and r_id and r_id in allowed_ids:
+            msg = ChatMessage(sender_id=current_user.id, receiver_id=r_id, message=msg_text, is_read=False)
             db.session.add(msg)
             db.session.commit()
+            if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
+                return jsonify({
+                    'status': 'ok',
+                    'message': {
+                        'id': msg.id,
+                        'sender_id': msg.sender_id,
+                        'is_me': True,
+                        'message': msg.message,
+                        'time': msg.created_at.strftime('%H:%M')
+                    }
+                })
+        if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
+            return jsonify({'status': 'error', 'message': 'Nadurıs xabar'}), 400
         return redirect(url_for('chat', user_id=receiver_id))
 
     selected_user_id = request.args.get('user_id')
     active_chat_user = None
     messages = []
-    if selected_user_id and int(selected_user_id) in [u.id for u in contact_users]:
-        active_chat_user = db.session.get(User, int(selected_user_id))
-        # Mark all messages from active_chat_user as read
-        ChatMessage.query.filter_by(
-            sender_id=active_chat_user.id, receiver_id=current_user.id, is_read=False
-        ).update({'is_read': True})
-        db.session.commit()
+    if selected_user_id:
+        try:
+            s_id = int(selected_user_id)
+            if s_id in [u.id for u in contact_users]:
+                active_chat_user = db.session.get(User, s_id)
+                # Mark all messages from active_chat_user as read
+                ChatMessage.query.filter_by(
+                    sender_id=active_chat_user.id, receiver_id=current_user.id, is_read=False
+                ).update({'is_read': True})
+                db.session.commit()
 
-        messages = ChatMessage.query.filter(
-            ((ChatMessage.sender_id == current_user.id) & (ChatMessage.receiver_id == active_chat_user.id)) |
-            ((ChatMessage.sender_id == active_chat_user.id) & (ChatMessage.receiver_id == current_user.id))
-        ).order_by(ChatMessage.created_at.asc()).all()
+                messages = ChatMessage.query.filter(
+                    ((ChatMessage.sender_id == current_user.id) & (ChatMessage.receiver_id == active_chat_user.id)) |
+                    ((ChatMessage.sender_id == active_chat_user.id) & (ChatMessage.receiver_id == current_user.id))
+                ).order_by(ChatMessage.created_at.asc()).all()
+        except (ValueError, TypeError):
+            pass
 
     return render_template('chat.html', contacts=contact_users, active_user=active_chat_user, messages=messages)
 
@@ -712,7 +765,14 @@ def api_chat_messages(target_user_id):
 @login_required
 def add_review():
     content = request.form.get('content', '').strip()
-    rating = int(request.form.get('rating', 5))
+    if not content:
+        flash("Pikir tekstin toltırıń!", "warning")
+        return redirect(url_for('index') + '#reviews')
+    try:
+        rating = int(request.form.get('rating', 5))
+        rating = max(1, min(5, rating))
+    except (ValueError, TypeError):
+        rating = 5
     rev = Review(user_id=current_user.id, author_name=current_user.full_name, rating=rating, content=content)
     db.session.add(rev)
     db.session.commit()
@@ -724,7 +784,10 @@ def add_review():
 def admin_panel():
     auto_update_expired_appointments()
     if current_user.role != 'admin': return redirect(url_for('index'))
-    appointments = Appointment.query.order_by(Appointment.id.desc()).all()
+    appointments = Appointment.query.options(
+        db.joinedload(Appointment.user),
+        db.joinedload(Appointment.specialist)
+    ).order_by(Appointment.id.desc()).all()
     specialists = Specialist.query.all()
     users = User.query.all() # Barlıq userlar admin ushın
     users_count = User.query.filter_by(role='user').count()
@@ -774,10 +837,21 @@ def admin_update_user():
     new_username = request.form.get('new_username', '').strip()
     new_password = request.form.get('new_password', '').strip()
     
-    usr = db.session.get(User, int(target_id)) if target_id else None
+    try:
+        t_id = int(target_id)
+        usr = db.session.get(User, t_id)
+    except (ValueError, TypeError):
+        usr = None
+
     if usr:
-        if new_username: usr.username = new_username
-        if new_password: usr.set_password(new_password)
+        if new_username and new_username != usr.username:
+            existing = User.query.filter_by(username=new_username).first()
+            if existing:
+                flash(f"Bul login (@{new_username}) bánt! Basqa login tańlań.", "warning")
+                return redirect(url_for('admin_panel'))
+            usr.username = new_username
+        if new_password:
+            usr.set_password(new_password)
         db.session.commit()
         flash("Paydalanıwshı logini/paroli jańalandı!", "success")
     return redirect(url_for('admin_panel'))
@@ -806,7 +880,11 @@ def toggle_reviews():
 @login_required
 def update_price(specialist_id):
     if current_user.role != 'admin': return redirect(url_for('index'))
-    new_price = float(request.form.get('price', 50000))
+    try:
+        new_price = float(request.form.get('price', 50000))
+    except (ValueError, TypeError):
+        flash("Baha durıs san bolıwı kerek!", "danger")
+        return redirect(url_for('admin_panel'))
     sp = db.get_or_404(Specialist, specialist_id)
     sp.price = new_price
     db.session.commit()
@@ -828,10 +906,14 @@ def delete_specialist(specialist_id):
 def add_specialist():
     if current_user.role != 'admin': return redirect(url_for('index'))
     name = request.form.get('name', '').strip()
-    age = int(request.form.get('age', 30))
+    try:
+        age = int(request.form.get('age', 30))
+        success_rate = int(request.form.get('success_rate', 95))
+        price = float(request.form.get('price', 50000))
+    except (ValueError, TypeError):
+        age, success_rate, price = 30, 95, 50000.0
+
     experience = request.form.get('experience', '').strip()
-    success_rate = int(request.form.get('success_rate', 95))
-    price = float(request.form.get('price', 50000))
     description = request.form.get('description', '').strip()
     
     image_file = request.files.get('image_file')
@@ -902,17 +984,18 @@ def update_specialist(specialist_id):
     flash("Qániyge maǵlıwmatları jańalandı!", "success")
     return redirect(url_for('admin_panel'))
 
-def init_database(retries=5, delay=3):
-    for attempt in range(1, retries + 1):
-        try:
-            with app.app_context():
+def init_database(retries=3, delay=2):
+    try:
+        with app.app_context():
+            try:
+                # Fast check: skip heavy multi-step seed on cold start if already seeded
+                has_admin = User.query.filter_by(role='admin').first()
+                if not has_admin:
+                    seed_database()
+            except Exception:
                 seed_database()
-            return
-        except Exception as exc:
-            app.logger.warning('DB init failed (attempt %s/%s): %s', attempt, retries, exc)
-            if attempt == retries:
-                raise
-            time.sleep(delay)
+    except Exception as exc:
+        app.logger.warning('DB init check: %s', exc)
 
 @app.route('/health')
 def health():

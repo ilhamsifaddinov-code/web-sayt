@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 
 {% block content %}
-<div class="max-w-5xl mx-auto px-4 py-6 md:py-8">
+<div class="max-w-5xl mx-auto px-4 py-6 md:py-8 mb-16 md:mb-0">
   <div class="bg-white dark:bg-slate-800 rounded-3xl border border-slate-200 dark:border-slate-700 flex flex-col md:flex-row h-[75vh] md:h-[640px] overflow-hidden shadow-sm">
     
     <!-- Kontaktlar dizimi (Telegram stili) -->
@@ -116,29 +116,79 @@
 
   let lastCount = {{ messages|length }};
   const activeUserId = {{ active_user.id }};
+
+  const sendForm = document.getElementById('chat-send-form');
+  const msgInput = document.getElementById('chat-msg-input');
+  if (sendForm && msgInput) {
+    sendForm.addEventListener('submit', function(e) {
+      e.preventDefault();
+      const text = msgInput.value.trim();
+      if (!text) return;
+      const formData = new FormData(sendForm);
+      msgInput.value = '';
+      fetch(sendForm.action, {
+        method: 'POST',
+        body: formData,
+        headers: { 'X-Requested-With': 'XMLHttpRequest' }
+      })
+      .then(res => res.json())
+      .then(data => {
+        if (data && data.status === 'ok') {
+          const msgEl = document.createElement('div');
+          msgEl.className = 'flex flex-col items-end';
+          msgEl.innerHTML = `
+            <div class="max-w-[80%] px-4 py-2.5 rounded-2xl text-xs bg-sky-600 text-white rounded-br-none shadow-sm">
+              <p class="leading-relaxed"></p>
+              <span class="text-[9px] block mt-1 text-sky-200 text-right font-mono">${data.message.time}</span>
+            </div>
+          `;
+          msgEl.querySelector('p').textContent = data.message.message;
+          msgContainer.appendChild(msgEl);
+          msgContainer.scrollTop = msgContainer.scrollHeight;
+          lastCount++;
+        } else {
+          sendForm.submit();
+        }
+      })
+      .catch(err => {
+        console.error('Send error:', err);
+        sendForm.submit();
+      });
+    });
+  }
+
   setInterval(() => {
     fetch('/api/chat/messages/' + activeUserId)
-      .then(res => res.json())
+      .then(res => {
+        if (!res.ok) throw new Error('Status: ' + res.status);
+        return res.json();
+      })
       .then(data => {
         if (data.messages && data.messages.length > lastCount) {
           lastCount = data.messages.length;
-          let html = '';
+          msgContainer.innerHTML = '';
           data.messages.forEach(m => {
             const isMe = m.is_me;
-            html += `
-              <div class="flex flex-col ${isMe ? 'items-end' : 'items-start'}">
-                <div class="max-w-[80%] px-4 py-2.5 rounded-2xl text-xs ${isMe ? 'bg-sky-600 text-white rounded-br-none' : 'bg-slate-100 dark:bg-slate-700 text-slate-800 dark:text-white rounded-bl-none border border-slate-200/50 dark:border-slate-600/50'} shadow-sm">
-                  <p class="leading-relaxed">${m.message}</p>
-                  <span class="text-[9px] block mt-1 ${isMe ? 'text-sky-200' : 'text-slate-400'} text-right font-mono">${m.time}</span>
-                </div>
-              </div>
-            `;
+            const item = document.createElement('div');
+            item.className = 'flex flex-col ' + (isMe ? 'items-end' : 'items-start');
+            const bubble = document.createElement('div');
+            bubble.className = 'max-w-[80%] px-4 py-2.5 rounded-2xl text-xs shadow-sm ' + 
+              (isMe ? 'bg-sky-600 text-white rounded-br-none' : 'bg-slate-100 dark:bg-slate-700 text-slate-800 dark:text-white rounded-bl-none border border-slate-200/50 dark:border-slate-600/50');
+            const p = document.createElement('p');
+            p.className = 'leading-relaxed';
+            p.textContent = m.message;
+            const timeSpan = document.createElement('span');
+            timeSpan.className = 'text-[9px] block mt-1 text-right font-mono ' + (isMe ? 'text-sky-200' : 'text-slate-400');
+            timeSpan.textContent = m.time;
+            bubble.appendChild(p);
+            bubble.appendChild(timeSpan);
+            item.appendChild(bubble);
+            msgContainer.appendChild(item);
           });
-          msgContainer.innerHTML = html;
           msgContainer.scrollTop = msgContainer.scrollHeight;
         }
       })
-      .catch(err => console.error(err));
+      .catch(err => console.warn(err));
   }, 3000);
 </script>
 {% endif %}

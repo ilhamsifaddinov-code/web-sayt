@@ -298,7 +298,10 @@ document.addEventListener('DOMContentLoaded', function() {
     if (!spId || !dateVal) return;
 
     fetch('/api/available-slots/' + spId + '/' + dateVal)
-      .then(res => res.json())
+      .then(res => {
+        if (!res.ok) throw new Error('Status: ' + res.status);
+        return res.json();
+      })
       .then(data => {
         const booked = data.booked_slots || [];
         slotsContainer.querySelectorAll('.slot-pill').forEach(pill => {
@@ -317,7 +320,7 @@ document.addEventListener('DOMContentLoaded', function() {
         });
         initSlotButtons();
       })
-      .catch(err => console.error('Slots error:', err));
+      .catch(err => console.warn('Slots error:', err));
   }
 
   initSlotButtons();

@@ -15,4 +15,4 @@ services:
       - key: ADMIN_PASSWORD
         sync: false
       - key: DATABASE_URL
-        value: postgresql://neondb_owner:npg_kvnVEr0zLgN6@ep-empty-term-bd9lpjlr-pooler.c-8.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require
+        sync: false

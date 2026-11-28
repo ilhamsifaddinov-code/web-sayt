@@ -91,15 +91,18 @@
 </div>
 
 <script>
-  document.querySelector('select[name="user_id"]').addEventListener('change', function(e) {
-    let childName = e.target.options[e.target.selectedIndex].text.split(' (')[0];
-    document.getElementById('selected_child_name').value = childName;
-  });
-  // Trigger on load
   let sel = document.querySelector('select[name="user_id"]');
-  if (sel && sel.options.length > 0) {
-    let childName = sel.options[sel.selectedIndex].text.split(' (')[0];
-    document.getElementById('selected_child_name').value = childName;
+  if (sel) {
+    sel.addEventListener('change', function(e) {
+      if (e.target.selectedIndex >= 0 && e.target.options[e.target.selectedIndex]) {
+        let childName = e.target.options[e.target.selectedIndex].text.split(' (')[0];
+        document.getElementById('selected_child_name').value = childName;
+      }
+    });
+    if (sel.options && sel.options.length > 0 && sel.selectedIndex >= 0) {
+      let childName = sel.options[sel.selectedIndex].text.split(' (')[0];
+      document.getElementById('selected_child_name').value = childName;
+    }
   }
 </script>
 {% endblock %}
