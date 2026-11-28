@@ -24,10 +24,10 @@
         document.documentElement.classList.remove('dark');
     }
   </script>
-  <script src="https://unpkg.com/lucide@latest"></script>
+  <script src="{{ url_for('static', filename='js/lucide.min.js') }}"></script>
   <script>
     if (!window.lucide) {
-      document.write('<script src="https://cdn.jsdelivr.net/npm/lucide@latest/dist/umd/lucide.js"><\/script>');
+      document.write('<script src="https://unpkg.com/lucide@latest"><\/script>');
     }
   </script>
   <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
@@ -195,9 +195,14 @@
 
   <script src="{{ url_for('static', filename='js/main.js') }}"></script>
   <script>
-    if (window.lucide && typeof window.lucide.createIcons === 'function') {
-      window.lucide.createIcons();
+    function renderIcons() {
+      if (window.lucide && typeof window.lucide.createIcons === 'function') {
+        window.lucide.createIcons();
+      }
     }
+    renderIcons();
+    document.addEventListener('DOMContentLoaded', renderIcons);
+    window.addEventListener('load', renderIcons);
   </script>
 </body>
 </html>

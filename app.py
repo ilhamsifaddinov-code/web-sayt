@@ -37,6 +37,9 @@ app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {'pool_pre_ping': True, 'pool_recycle': 280}
 app.config['UPLOAD_FOLDER'] = os.path.join('static', 'uploads')
 app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024
+app.config['SESSION_COOKIE_HTTPONLY'] = True
+app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
+app.config['PERMANENT_SESSION_LIFETIME'] = timedelta(days=7)
 
 try:
     os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
@@ -288,6 +291,14 @@ def register():
 
         if not username or not password or not full_name:
             flash("Barlıq maydanlardı toltırıń!", "warning")
+            return redirect(url_for('register'))
+
+        if len(username) < 3 or len(username) > 30:
+            flash("Login 3 ten 30 belgige shekem bolıwı kerek!", "warning")
+            return redirect(url_for('register'))
+
+        if len(password) < 4:
+            flash("Parol keminde 4 belgiden ibarat bolıwı kerek!", "warning")
             return redirect(url_for('register'))
 
         if User.query.filter_by(username=username).first():
@@ -768,6 +779,9 @@ def add_review():
     if not content:
         flash("Pikir tekstin toltırıń!", "warning")
         return redirect(url_for('index') + '#reviews')
+    if len(content) < 3 or len(content) > 1000:
+        flash("Pikir uzınlıǵı 3 ten 1000 belgige shekem bolıwı kerek!", "warning")
+        return redirect(url_for('index') + '#reviews')
     try:
         rating = int(request.form.get('rating', 5))
         rating = max(1, min(5, rating))
@@ -818,6 +832,10 @@ def create_specialist_account():
     sp = db.session.get(Specialist, int(sp_id)) if sp_id else None
     if not sp:
         flash("Qániyge tabılmadı!", "warning")
+        return redirect(url_for('admin_panel'))
+    existing_sp_user = User.query.filter_by(specialist_id=sp.id).first()
+    if existing_sp_user:
+        flash(f"{sp.name} ushın kabinet (@{existing_sp_user.username}) aldın jaratılǵan!", "warning")
         return redirect(url_for('admin_panel'))
     if User.query.filter_by(username=username).first():
         flash("Login bánt!", "warning")
@@ -999,7 +1017,11 @@ def init_database(retries=3, delay=2):
 
 @app.route('/health')
 def health():
-    return jsonify({'status': 'ok'}), 200
+    return jsonify({
+        'status': 'ok',
+        'has_env_db': bool(os.environ.get('DATABASE_URL')),
+        'has_env_secret': bool(os.environ.get('SECRET_KEY'))
+    }), 200
 
 init_database()
 
